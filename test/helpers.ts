@@ -105,6 +105,11 @@ export const filesApi = (cookie: string) => {
     remove: (id: number) => request("DELETE", `/${id}`),
     fileUrl: (id: number) => request("GET", `/${id}`),
     thumbnailUrl: (key: string) => request("GET", `/${encodeURIComponent(key)}/thumbnail-url`),
+    startMultipart: (body: unknown) => request("POST", "/multipart", body),
+    partUrls: (key: string, partNumbers: number[]) =>
+      request("POST", `/multipart/${key}/part-urls`, { partNumbers }),
+    completeMultipart: (key: string, parts: unknown[]) =>
+      request("POST", `/multipart/${key}/complete`, { parts }),
   };
 };
 

@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "744781d7-e972-40d9-a763-a38ae478426d",
+  "id": "4ef5201a-38b0-460f-9b90-9540e5eb2581",
   "prevIds": [
     "2ad3ecba-fdd0-4082-ab3a-6f1308723121"
   ],
@@ -321,16 +321,6 @@
       "table": "user"
     },
     {
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "key_check",
-      "entityType": "columns",
-      "table": "user"
-    },
-    {
       "type": "integer",
       "notNull": true,
       "autoincrement": false,
@@ -494,16 +484,6 @@
       "type": "integer",
       "notNull": true,
       "autoincrement": false,
-      "default": "0",
-      "generated": null,
-      "name": "enc",
-      "entityType": "columns",
-      "table": "objects"
-    },
-    {
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
       "default": "(cast(unixepoch('subsecond') * 1000 as integer))",
       "generated": null,
       "name": "created_at",
@@ -607,6 +587,36 @@
       "default": "'pending'",
       "generated": null,
       "name": "status",
+      "entityType": "columns",
+      "table": "upload_requests"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "upload_id",
+      "entityType": "columns",
+      "table": "upload_requests"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "size_in_bytes",
+      "entityType": "columns",
+      "table": "upload_requests"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "last_activity_at",
       "entityType": "columns",
       "table": "upload_requests"
     },

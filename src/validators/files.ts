@@ -27,7 +27,9 @@ export const parentPathValidator = z
   .transform((path) => path.replace(/\/+$/, ""))
   .refine((path) => !path.startsWith("/"), "parentPath cannot start with '/'");
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024 * 1024;
+// R2's limits for a single PUT and for a multipart object
+const MAX_FILE_BYTES = 5 * 1024 ** 3;
+const MAX_MULTIPART_BYTES = 5 * 1024 ** 4;
 const MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024;
 const fileSizeValidator = z.number().int().min(0).max(MAX_FILE_BYTES);
 
@@ -48,7 +50,7 @@ export const createFileValidator = z.object({
   name: fileNameValidator,
   contentType: z.string(),
   // ignored: the charged size comes from the upload request reserved at presign time
-  size: fileSizeValidator.optional(),
+  size: z.number().int().min(0).max(MAX_MULTIPART_BYTES).optional(),
   parentPath: parentPathValidator.optional().default(""),
   thumbnail: z.string().nullable().optional(),
   enc: z.union([z.literal(0), z.literal(1)]).default(0),
@@ -59,6 +61,19 @@ export const uploadUrlsValidator = z.object({
 });
 export const batchCommitValidator = z.object({
   items: z.array(createFileValidator).min(1).max(100),
+});
+
+export const startMultipartValidator = uploadUrlValidator.extend({
+  size: z.number().int().min(1).max(MAX_MULTIPART_BYTES),
+});
+export const partUrlsValidator = z.object({
+  partNumbers: z.array(z.number().int().min(1).max(10_000)).min(1).max(32),
+});
+export const completeMultipartValidator = z.object({
+  parts: z
+    .array(z.object({ partNumber: z.number().int().min(1).max(10_000), etag: z.string().min(1) }))
+    .min(1)
+    .max(10_000),
 });
 
 export const getThumbnailValidator = z.object({
