@@ -8,7 +8,7 @@
     "db:studio": "drizzle-kit studio",
     "db:migrate:local": "bun run migrate.ts local",
     "db:migrate:cloud": "bun run migrate.ts cloud",
-    "cf-typegen": "wrangler types --env-interface CloudflareBindings",
+    "cf-typegen": "wrangler types --env-interface CloudflareBindings --strict-vars false",
     "fmt": "oxfmt",
     "lint": "oxlint",
     "test": "vitest run",

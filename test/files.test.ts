@@ -1,5 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { db } from "../src/db";
 import { runStorageCleanup } from "../src/lib/cleanup";
 import { DEFAULT_STORAGE_ALLOCATED_KB } from "../src/lib/constants";
 import {
@@ -155,6 +156,103 @@ describe("uploads", () => {
     expect(await getUploadRequestStatus(key)).toBe("completed");
   });
 
+  it("charges the reserved size, whatever size the client reports at commit", async () => {
+    await env.db_r2_drive.prepare("UPDATE user SET storage_used = 500 WHERE id = ?").bind(userId).run();
+    const urlRes = await api.uploadUrl({
+      name: "big.bin",
+      contentType: "application/octet-stream",
+      size: 300 * 1024,
+      thumbnail: { size: 2 * 1024, contentType: "application/octet-stream" },
+    });
+    const { key } = (await urlRes.json()) as { key: string };
+
+    const negative = await api.confirm({ key, name: "big.bin", contentType: "application/octet-stream", size: -1024 * 1024 });
+    expect(negative.status).toBe(400);
+    expect(await getStorageUsed(userId)).toBe(500);
+
+    const confirm = await api.confirm({ key, name: "big.bin", contentType: "application/octet-stream", size: 1 });
+    expect(confirm.status).toBe(201);
+    expect(((await confirm.json()) as { size: number }).size).toBe(302);
+    expect(await getStorageUsed(userId)).toBe(802);
+  });
+
+  it("fails cleanly when another commit completes the same upload first", async () => {
+    const lookupThenWrite = async (key: string) => {
+      const realBatch = db.batch.bind(db);
+      const batch = vi.spyOn(db, "batch").mockImplementation(async (queries) => {
+        // the second batch is the commit's write: let a competing commit win just before it
+        if (batch.mock.calls.length === 2) {
+          await env.db_r2_drive.prepare("UPDATE upload_requests SET status = 'completed' WHERE key = ?").bind(key).run();
+        }
+        return realBatch(queries);
+      });
+      return () => batch.mockRestore();
+    };
+    const presign = async (name: string) =>
+      ((await (await api.uploadUrl({ name, contentType: "application/octet-stream", size: 40 * 1024 })).json()) as { key: string }).key;
+
+    const singleKey = await presign("single.bin");
+    let restore = await lookupThenWrite(singleKey);
+    const single = await api.confirm({ key: singleKey, name: "single.bin", contentType: "application/octet-stream" });
+    restore();
+    expect(single.status).toBe(400);
+
+    const batchKey = await presign("batch.bin");
+    restore = await lookupThenWrite(batchKey);
+    const batch = await api.confirmBatch([{ key: batchKey, name: "batch.bin", contentType: "application/octet-stream" }]);
+    restore();
+    expect(batch.status).toBe(409);
+
+    expect(await getObjectPaths(userId)).toEqual([]);
+    expect(await getStorageUsed(userId)).toBe(0);
+  });
+
+  it("charges reserved sizes on batch commit", async () => {
+    const presign = await api.uploadUrls([
+      { name: "a.bin", contentType: "application/octet-stream", size: 100 * 1024 },
+      { name: "b.bin", contentType: "application/octet-stream", size: 50 * 1024 },
+    ]);
+    const [a, b] = ((await presign.json()) as { items: { key: string }[] }).items;
+
+    const negative = await api.confirmBatch([
+      { key: a.key, name: "a.bin", contentType: "application/octet-stream", size: -100 * 1024 },
+    ]);
+    expect(negative.status).toBe(400);
+
+    const commit = await api.confirmBatch([
+      { key: a.key, name: "a.bin", contentType: "application/octet-stream", size: 1 },
+      { key: b.key, name: "b.bin", contentType: "application/octet-stream", enc: 1 },
+    ]);
+    expect(commit.status).toBe(200);
+    const committed = ((await commit.json()) as { items: { size: number; enc: number }[] }).items;
+    expect(committed.map(({ size, enc }) => ({ size, enc }))).toEqual([
+      { size: 100, enc: 0 },
+      { size: 50, enc: 1 },
+    ]);
+    expect(await getStorageUsed(userId)).toBe(150);
+  });
+
+  it("rejects negative, fractional and over-cap sizes on both presign routes", async () => {
+    const badSizes = [
+      { size: -1024 * 1024 },
+      { size: 1.5 },
+      { size: 5 * 1024 ** 3 + 1 },
+      { size: 1024, thumbnail: { size: -1024 * 1024, contentType: "image/webp" } },
+      { size: 1024, thumbnail: { size: 0.5, contentType: "image/webp" } },
+      { size: 1024, thumbnail: { size: 10 * 1024 ** 2 + 1, contentType: "image/webp" } },
+    ];
+    for (const sizes of badSizes) {
+      const item = { name: "bad.bin", contentType: "application/octet-stream", ...sizes };
+      for (const res of [await api.uploadUrl(item), await api.uploadUrls([item])]) {
+        expect(res.status).toBe(400);
+        // the validator's body, not the quota check's
+        expect(((await res.json()) as { success?: boolean }).success).toBe(false);
+      }
+    }
+    const pending = await env.db_r2_drive.prepare("SELECT count(*) AS n FROM upload_requests").first<{ n: number }>();
+    expect(pending?.n).toBe(0);
+  });
+
   it("records a thumbnail for non-image files when one was presigned", async () => {
     const urlRes = await api.uploadUrl({
       name: "clip.mp4",
@@ -302,8 +400,8 @@ describe("batch sync", () => {
       expect(row.thumbnail).toBe(presigned[i].key);
     });
 
-    // 100 files × 1 KB + 100 thumbnails × 1 KB pending were reserved; committed size is 100 KB
-    expect(await getStorageUsed(userId)).toBe(100);
+    // commit charges what was reserved: 100 files × 1 KB + 100 thumbnails × 1 KB
+    expect(await getStorageUsed(userId)).toBe(200);
     const list = (await (await api.list("Photos")).json()) as { items: unknown[] };
     expect(list.items).toHaveLength(100);
   });
@@ -480,6 +578,42 @@ describe("file urls", () => {
     const res = await api.fileUrl(fileId);
     expect(res.status).toBe(200);
     expect(((await res.json()) as { url: string }).url).toContain("file-key");
+  });
+
+  it("lists key and enc, and serves key, enc and thumbnail urls per file", async () => {
+    await api.createFolder("docs");
+    await insertObject({ ownerId: userId, name: "plain.txt", path: "plain.txt", key: "plain-key" });
+    const urlRes = await api.uploadUrl({
+      name: "sealed",
+      contentType: "application/octet-stream",
+      size: 1024,
+      thumbnail: { size: 512, contentType: "application/octet-stream" },
+    });
+    const { key } = (await urlRes.json()) as { key: string };
+    const confirm = await api.confirm({ key, name: "sealed", contentType: "application/octet-stream", enc: 1 });
+    const sealedId = ((await confirm.json()) as { id: number }).id;
+
+    const { items } = (await (await api.list()).json()) as { items: Record<string, unknown>[] };
+    const byName = Object.fromEntries(items.map((item) => [item.name, item]));
+    expect(byName.docs).toMatchObject({ key: null, enc: 0, thumbnail: null });
+    expect(byName["plain.txt"]).toMatchObject({ key: "plain-key", enc: 0, thumbnail: null });
+    expect(byName.sealed).toMatchObject({ key, enc: 1, thumbnail: key });
+    expect(items.some((item) => "thumbnailUrl" in item)).toBe(false);
+
+    const fileUrl = (await (await api.fileUrl(sealedId)).json()) as { url: string; key: string; enc: number };
+    expect(fileUrl).toMatchObject({ key, enc: 1 });
+    expect(fileUrl.url).toContain(key);
+
+    const thumbnailUrl = await api.thumbnailUrl(key);
+    expect(thumbnailUrl.status).toBe(200);
+    const { url } = (await thumbnailUrl.json()) as { url: string };
+    expect(url).toContain(`thumb/${key}`);
+    expect(url).toContain("X-Amz-Signature");
+
+    expect((await api.thumbnailUrl("plain-key")).status).toBe(404);
+    expect((await api.thumbnailUrl("no-such-key")).status).toBe(404);
+    const stranger = await createTestUser(0);
+    expect((await filesApi(stranger.cookie).thumbnailUrl(key)).status).toBe(404);
   });
 
   it("rejects folder urls", async () => {

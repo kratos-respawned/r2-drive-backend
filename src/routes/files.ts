@@ -27,7 +27,7 @@ files.use(authMiddleware);
 
 // D1 caps bound parameters at 100 per statement
 const IN_CHUNK = 90; // 1 param per key/path in IN lists
-const ROW_CHUNK = 10; // ~9 params per inserted row, with headroom
+const ROW_CHUNK = 9; // ~10 params per inserted row, with headroom
 
 type SqliteBatch = [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]];
 
@@ -44,6 +44,12 @@ const selectFolder = (ownerId: string, path: string) =>
     .select({ id: objects.id })
     .from(objects)
     .where(and(eq(objects.ownerId, ownerId), eq(objects.path, path), eq(objects.contentType, "folder")));
+
+// null once a concurrent commit completed the request, which fails objects.size NOT NULL and rolls back the batch
+const pendingRequestSize = (ownerId: string, key: string) =>
+  sql<number>`(select ${uploadRequests.size} from ${uploadRequests} where ${uploadRequests.ownerId} = ${ownerId} and ${uploadRequests.key} = ${key} and ${uploadRequests.status} = 'pending')`;
+
+const isCommitRace = (error: unknown) => String((error as Error)?.cause ?? error).includes("NOT NULL constraint failed: objects.size");
 
 const parentFolderExists = async (ownerId: string, parentPath: string) => {
   if (parentPath === "") return true; // root always exists
@@ -66,6 +72,8 @@ files.get("/", async (c) => {
       id: objects.id,
       name: objects.name,
       path: objects.path,
+      key: objects.key,
+      enc: objects.enc,
       size: objects.size,
       thumbnail: objects.thumbnail,
       contentType: objects.contentType,
@@ -265,7 +273,7 @@ files.post("/upload-urls", zValidator("json", uploadUrlsValidator), async (c) =>
 
 files.post("/", zValidator("json", createFileValidator), async (c) => {
   const currentUser = c.get("user");
-  const { key, name, contentType, parentPath, size } = c.req.valid("json");
+  const { key, name, contentType, parentPath, enc } = c.req.valid("json");
   const fullPath = joinPath(parentPath, name);
   const [uploadRequest, existingFile, parentFolder] = await db.batch([
     db
@@ -297,32 +305,48 @@ files.post("/", zValidator("json", createFileValidator), async (c) => {
   // a presigned thumbnail slot means the client uploaded one (video posters etc.);
   // images always get one because their thumb key falls back to the original
   const thumbnail = uploadRequest[0].hasThumbnail || contentType.startsWith("image/") ? key : null;
+  const size = uploadRequest[0].size;
   // Batch insert and updates in a single round trip
-  const [insertedFiles] = await db.batch([
-    db
-      .insert(objects)
-      .values({
-        ownerId: currentUser.id,
-        key,
-        name,
-        path: fullPath,
-        parentPath,
-        contentType,
-        size,
-        thumbnail,
-      })
-      .returning(),
-    db
-      .update(uploadRequests)
-      .set({ status: "completed", completedAt: new Date() })
-      .where(eq(uploadRequests.key, key)),
-    db
-      .update(user)
-      .set({ storageUsed: sql`${user.storageUsed} + ${size}` })
-      .where(eq(user.id, currentUser.id)),
-  ]);
+  const committed = await db
+    .batch([
+      db
+        .insert(objects)
+        .values({
+          ownerId: currentUser.id,
+          key,
+          name,
+          path: fullPath,
+          parentPath,
+          contentType,
+          size: pendingRequestSize(currentUser.id, key),
+          thumbnail,
+          enc,
+        })
+        .returning(),
+      db
+        .update(uploadRequests)
+        .set({ status: "completed", completedAt: new Date() })
+        .where(
+          and(
+            eq(uploadRequests.ownerId, currentUser.id),
+            eq(uploadRequests.key, key),
+            eq(uploadRequests.status, "pending"),
+          ),
+        ),
+      db
+        .update(user)
+        .set({ storageUsed: sql`${user.storageUsed} + ${size}` })
+        .where(eq(user.id, currentUser.id)),
+    ])
+    .catch((error) => {
+      if (isCommitRace(error)) return null;
+      throw error;
+    });
+  if (!committed) {
+    return c.json({ error: "Invalid or expired upload request" }, 400);
+  }
 
-  return c.json(insertedFiles[0], 201);
+  return c.json(committed[0][0], 201);
 });
 
 // batch commit for bulk sync: same validation as the single route, positional
@@ -373,7 +397,7 @@ files.post("/batch", zValidator("json", batchCommitValidator), async (c) => {
   const results: CommitItemResult[] = Array.from({ length: items.length });
   const seenPaths = new Set<string>();
   const seenKeys = new Set<string>();
-  const accepted: { index: number; row: typeof objects.$inferInsert }[] = [];
+  const accepted: { index: number; sizeInKB: number; row: typeof objects.$inferInsert }[] = [];
   items.forEach((item, index) => {
     const path = fullPaths[index];
     const request = requestByKey.get(item.key);
@@ -388,6 +412,7 @@ files.post("/batch", zValidator("json", batchCommitValidator), async (c) => {
       seenPaths.add(path);
       accepted.push({
         index,
+        sizeInKB: request.size,
         row: {
           ownerId: currentUser.id,
           key: item.key,
@@ -395,8 +420,8 @@ files.post("/batch", zValidator("json", batchCommitValidator), async (c) => {
           path,
           parentPath: item.parentPath,
           contentType: item.contentType,
-          size: item.size,
           thumbnail: request.hasThumbnail || item.contentType.startsWith("image/") ? item.key : null,
+          enc: item.enc,
         },
       });
     }
@@ -404,23 +429,40 @@ files.post("/batch", zValidator("json", batchCommitValidator), async (c) => {
 
   if (accepted.length > 0) {
     const insertChunks = chunked(accepted.map(({ row }) => row), ROW_CHUNK).map((chunk) =>
-      db.insert(objects).values(chunk).returning()
+      db
+        .insert(objects)
+        .values(chunk.map((row) => ({ ...row, size: pendingRequestSize(currentUser.id, row.key as string) })))
+        .returning()
     );
     const completions = chunked(accepted.map(({ row }) => row.key as string), IN_CHUNK).map((chunk) =>
       db
         .update(uploadRequests)
         .set({ status: "completed", completedAt: new Date() })
-        .where(and(eq(uploadRequests.ownerId, currentUser.id), inArray(uploadRequests.key, chunk)))
+        .where(
+          and(
+            eq(uploadRequests.ownerId, currentUser.id),
+            inArray(uploadRequests.key, chunk),
+            eq(uploadRequests.status, "pending"),
+          ),
+        )
     );
-    const totalKB = accepted.reduce((total, { row }) => total + (row.size ?? 0), 0);
-    const commitRows = await db.batch([
-      ...insertChunks,
-      ...completions,
-      db
-        .update(user)
-        .set({ storageUsed: sql`${user.storageUsed} + ${totalKB}` })
-        .where(eq(user.id, currentUser.id)),
-    ] as unknown as SqliteBatch);
+    const totalKB = accepted.reduce((total, { sizeInKB }) => total + sizeInKB, 0);
+    const commitRows = await db
+      .batch([
+        ...insertChunks,
+        ...completions,
+        db
+          .update(user)
+          .set({ storageUsed: sql`${user.storageUsed} + ${totalKB}` })
+          .where(eq(user.id, currentUser.id)),
+      ] as unknown as SqliteBatch)
+      .catch((error) => {
+        if (isCommitRace(error)) return null;
+        throw error;
+      });
+    if (!commitRows) {
+      return c.json({ error: "An upload in this batch was committed by another request" }, 409);
+    }
     // path is unique per owner, so it maps returned rows back to their positions
     const insertedByPath = new Map(
       (commitRows.slice(0, insertChunks.length).flat() as (typeof objects.$inferSelect)[]).map(
@@ -578,7 +620,7 @@ files.get("/:id", zValidator("param", deleteFileValidator), async (c) => {
     return c.json({ error: "Folder does not have a file URL" }, 400);
   }
   const url = await getFileUrl(file.key);
-  return c.json({ url: url });
+  return c.json({ url, key: file.key, enc: file.enc });
 });
 files.get("/:id/thumbnail", zValidator("param", getThumbnailValidator), async (c) => {
   const { id } = c.req.valid("param");
@@ -592,6 +634,18 @@ files.get("/:id/thumbnail", zValidator("param", getThumbnailValidator), async (c
   }
   const url = await getFileUrl(r2KeyToThumbnailKey(file.thumbnail));
   return c.redirect(url);
+});
+files.get("/:id/thumbnail-url", zValidator("param", getThumbnailValidator), async (c) => {
+  const { id } = c.req.valid("param");
+  const currentUser = c.get("user");
+  const [file] = await db
+    .select({ thumbnail: objects.thumbnail })
+    .from(objects)
+    .where(and(eq(objects.ownerId, currentUser.id), eq(objects.key, id)));
+  if (!file?.thumbnail) {
+    return c.json({ error: "Thumbnail not found" }, 404);
+  }
+  return c.json({ url: await getFileUrl(r2KeyToThumbnailKey(file.thumbnail)) });
 });
 export default files;
 

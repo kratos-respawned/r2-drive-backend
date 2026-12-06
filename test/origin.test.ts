@@ -75,6 +75,25 @@ describe("origin policy", () => {
     expect(res.status).toBe(200);
   });
 
+  it("rate limits parallel sign-ins per cf-connecting-ip, whatever x-forwarded-for says", async () => {
+    const attempt = (ip: string) =>
+      SELF.fetch(`${BASE_URL}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: BASE_URL,
+          "cf-connecting-ip": ip,
+          "x-forwarded-for": crypto.randomUUID(),
+        },
+        body: JSON.stringify({ email, password: PASSWORD }),
+      });
+    const statuses = (await Promise.all(Array.from({ length: 20 }, () => attempt("203.0.113.7")))).map((res) => res.status);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(10);
+    expect(statuses.filter((status) => status === 200)).toHaveLength(10);
+
+    expect((await attempt("203.0.113.8")).status).toBe(200);
+  });
+
   it("never requires an Origin header on files routes", async () => {
     const res = await SELF.fetch(`${BASE_URL}/api/files`, {
       headers: { Cookie: cookie },

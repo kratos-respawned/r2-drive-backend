@@ -28,15 +28,22 @@ export const auth = betterAuth({
     get: async (key: string) => {
       return await env.kv_r2_drive.get(key);
     },
-    set: async (key: string, value: string) => {
-      await env.kv_r2_drive.put(key, value);
+    set: async (key: string, value: string, ttl?: number) => {
+      // KV rejects an expirationTtl under 60 seconds
+      await env.kv_r2_drive.put(key, value, ttl ? { expirationTtl: Math.max(60, ttl) } : undefined);
     },
     delete: async (key: string) => {
       await env.kv_r2_drive.delete(key);
     },
   },
+  rateLimit: { enabled: false },
+  advanced: {
+    // the default, x-forwarded-for, starts with a value the client chooses
+    ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
+  },
   emailAndPassword: {
     enabled: true,
+    disableSignUp: env.ALLOW_SIGNUP !== "true",
     requireEmailVerification: true,
     revokeSessionsOnPasswordReset: true,
     sendResetPassword: async ({ user, url }) => {
@@ -54,15 +61,8 @@ export const auth = betterAuth({
       });
     },
   },
-  socialProviders: {
-    github: {
-      clientId: env.ACCOUNT_ID,
-      clientSecret: env.ACCOUNT_ID,
-    },
-  },
   emailVerification: {
-    sendVerificationEmail: async ({ user, url, token }) => {
-      console.log(user, url, token);
+    sendVerificationEmail: async ({ user, url }) => {
       await sendEmail({
         to: user.email,
         subject: "Verify your email address",

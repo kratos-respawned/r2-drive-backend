@@ -23,18 +23,22 @@ export const folderNameValidator = z
 
 export const parentPathValidator = z
   .string()
-  .max(1000)
+  .max(4000)
   .transform((path) => path.replace(/\/+$/, ""))
   .refine((path) => !path.startsWith("/"), "parentPath cannot start with '/'");
 
+const MAX_FILE_BYTES = 5 * 1024 * 1024 * 1024;
+const MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024;
+const fileSizeValidator = z.number().int().min(0).max(MAX_FILE_BYTES);
+
 export const thumbnailValidator = z.object({
-  size: z.number(),
+  size: z.number().int().min(0).max(MAX_THUMBNAIL_BYTES),
   contentType: z.string(),
 });
 export const uploadUrlValidator = z.object({
   name: fileNameValidator,
   contentType: z.string(),
-  size: z.number(),
+  size: fileSizeValidator,
   thumbnail: thumbnailValidator.optional().nullable(),
   parentPath: parentPathValidator.optional().default(""),
 });
@@ -43,9 +47,11 @@ export const createFileValidator = z.object({
   key: z.string(),
   name: fileNameValidator,
   contentType: z.string(),
-  size: z.number().transform(convertBytesToKB),
+  // ignored: the charged size comes from the upload request reserved at presign time
+  size: fileSizeValidator.optional(),
   parentPath: parentPathValidator.optional().default(""),
   thumbnail: z.string().nullable().optional(),
+  enc: z.union([z.literal(0), z.literal(1)]).default(0),
 });
 // bulk-sync variants: one request replaces up to 100 presign/commit round trips
 export const uploadUrlsValidator = z.object({

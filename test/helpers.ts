@@ -104,6 +104,7 @@ export const filesApi = (cookie: string) => {
     update: (id: number, body: unknown) => request("PUT", `/${id}`, body),
     remove: (id: number) => request("DELETE", `/${id}`),
     fileUrl: (id: number) => request("GET", `/${id}`),
+    thumbnailUrl: (key: string) => request("GET", `/${encodeURIComponent(key)}/thumbnail-url`),
   };
 };
 

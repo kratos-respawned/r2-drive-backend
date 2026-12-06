@@ -13,6 +13,7 @@ export const objects = sqliteTable(
     thumbnail: t.text("thumbnail"),
     contentType: t.text("content_type").notNull(), // "folder" for folders, actual mimetype for files
     size: t.integer("size").notNull().default(0),
+    enc: t.integer("enc").notNull().default(0), // 0 = legacy plaintext blob, 1 = R2E1 (docs/e2e-format.md)
     createdAt: t
       .integer("created_at", { mode: "timestamp_ms" })
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)

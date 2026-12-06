@@ -44,6 +44,7 @@ export default defineConfig(async () => {
             R2_ACCESS_ID_KEY: "test-access-key-id",
             R2_SECRET: "test-secret-access-key",
             RESEND_SECRET: "re_test_key",
+            ALLOW_SIGNUP: "true",
           },
         },
       }),

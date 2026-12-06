@@ -12,6 +12,7 @@ export const user = sqliteTable("user", {
     .notNull(),
   storageAllocated: integer("storage_allocated").default(0).notNull(),
   storageUsed: integer("storage_used").default(0).notNull(),
+  keyCheck: text("key_check"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
     .$onUpdate(() => /* @__PURE__ */ new Date())

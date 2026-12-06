@@ -9,6 +9,7 @@ declare namespace Cloudflare {
 		kv_r2_drive: KVNamespace;
 		r2_drive: R2Bucket;
 		db_r2_drive: D1Database;
+		auth_rate_limit: RateLimit;
 		BETTER_AUTH_SECRET: string;
 		BETTER_AUTH_URL: string;
 		ORIGIN_URL: string;
@@ -17,6 +18,7 @@ declare namespace Cloudflare {
 		R2_ACCESS_ID_KEY: string;
 		R2_SECRET: string;
 		RESEND_SECRET: string;
+		ALLOW_SIGNUP: string;
 	}
 }
 interface CloudflareBindings extends Cloudflare.Env {}
@@ -24,7 +26,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "ORIGIN_URL" | "ACCOUNT_ID" | "BUCKET_NAME" | "R2_ACCESS_ID_KEY" | "R2_SECRET" | "RESEND_SECRET">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "ORIGIN_URL" | "ACCOUNT_ID" | "BUCKET_NAME" | "R2_ACCESS_ID_KEY" | "R2_SECRET" | "RESEND_SECRET" | "ALLOW_SIGNUP">> {}
 }
 
 // Begin runtime types
