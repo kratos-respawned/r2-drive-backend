@@ -46,11 +46,9 @@ type SqliteBatch = [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]];
 
 const joinPath = (parentPath: string, name: string) => (parentPath ? `${parentPath}/${name}` : name);
 
-// escape LIKE wildcards (folder names can contain "_", which matches any character)
-const isDescendantOf = (folderPath: string) => {
-  const pattern = `${folderPath.replace(/[\\%_]/g, "\\$&")}/%`;
-  return sql`${objects.path} LIKE ${pattern} ESCAPE '\\'`;
-};
+// a range, not LIKE: D1 rejects LIKE patterns over 50 bytes, and "0" is the character after "/"
+const isDescendantOf = (folderPath: string) =>
+  sql`${objects.path} >= ${`${folderPath}/`} AND ${objects.path} < ${`${folderPath}0`}`;
 
 const selectFolder = (ownerId: string, path: string) =>
   db

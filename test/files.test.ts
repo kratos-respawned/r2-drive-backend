@@ -483,6 +483,20 @@ describe("rename and move", () => {
     expect(list.items.map((item) => item.name)).toEqual(["b.txt"]);
   });
 
+  it("renames and deletes a folder whose name is as long as an encrypted one", async () => {
+    const longName = "7Co-ynJclNLWd2nEqKWkY_xVIopgoPcNVb6YcLDFpW3cankmbNbcvcM";
+    const renamed = "fisOCB5jko34s0YYvImSea2-dk51k3Ka3lvRH5olrcM85EyVckGNlug";
+    const folder = (await (await api.createFolder(longName)).json()) as { id: number };
+    await insertObject({ ownerId: userId, name: "a", path: `${longName}/a`, parentPath: longName, key: "k-long", size: 10 });
+    await insertObject({ ownerId: userId, name: "b", path: `${longName}0/b`, parentPath: `${longName}0`, key: "k-near", size: 5 });
+
+    expect((await api.update(folder.id, { name: renamed, parentPath: "" })).status).toBe(200);
+    expect(await getObjectPaths(userId)).toEqual([`${longName}0/b`, renamed, `${renamed}/a`].sort());
+
+    expect((await api.remove(folder.id)).status).toBe(200);
+    expect(await getObjectPaths(userId)).toEqual([`${longName}0/b`]);
+  });
+
   it("rejects moving a folder into itself", async () => {
     const docs = (await (await api.createFolder("docs")).json()) as { id: number };
     await api.createFolder("sub", "docs");
